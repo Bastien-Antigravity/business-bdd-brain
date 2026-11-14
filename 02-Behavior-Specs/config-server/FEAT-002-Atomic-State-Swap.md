@@ -27,15 +27,15 @@ tags:
 - **When** an update `U` arrives
 - **Then** the server must create a copy of `S1`
 - **And** apply `U` to the copy to create `S2`
-- **And** use `atomic.Value` or a pointer swap to replace the global state with `S2`
-- **And** the switch from `S1` to `S2` must be instantaneous for all new requests
+- **And** use `atomic.Pointer` (`s.config.Store(&newConfig)`) to atomically swap the global state with `S2`
+- **And** the switch from `S1` to `S2` must be instantaneous and 100% lock-free for all readers
 
 ### Scenario 3: Update Concurrency (Serialized Writers)
 - **Given** two simultaneous update requests from different clients
 - **When** they attempt to write to the store
-- **Then** the server must serialize these writes (e.g. via a mutex) to prevent lost updates
+- **Then** the server must serialize these writes (e.g. via `writeMu sync.Mutex`) to prevent lost updates
 - **And** the final state must reflect the chronological order of the updates
 
 ## 🛠️ Technical Constraints
-- **Mechanism**: MUST use Go's `atomic.Value` or `sync.RWMutex` with a pointer swap.
+- **Mechanism**: MUST use Go's `atomic.Pointer[ConfigMap]` for lock-free reads (`s.config.Load()`) and `sync.Mutex` (`writeMu`) for serialized Copy-On-Write updates.
 - **Efficiency**: Deep copies should only be performed if an update actually occurs.
