@@ -8,32 +8,26 @@ tags:
 - '#state/active'
 - '#zone/3-fleet'
 ---
-# Feature: Automatic Reconnection
+# Feature: Connection Resilience & Reconnection Boundary
 
 ## 🎯 Business Intent
-- **User Story**: As a microservice developer, I want my client connections to automatically reconnect if the server restarts so that I don't have to write custom "retry" loops in my business logic.
-- **Problem Solved**: Centralizes connection resilience logic and reduces boilerplate code in parent applications.
+- **User Story**: As a microservice developer, I want transport primitives (`safe-socket`) to fail fast cleanly on dial/handshake errors while the fleet connection manager (`microservice-toolbox/conn_manager`) coordinates exponential backoff and live config self-healing.
+- **Problem Solved**: Eliminates conflicting nested retry loops between `SocketClient.Open()` and `conn_manager`, ensuring bounded dial latency and single-source-of-truth self-healing.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Transient Network Failure
-- **Given** an established TCP client connection
-- **When** the network cable is unplugged or the server crashes (EOF detected)
-- **Then** the client must transition to a `reconnecting` state
-- **And** it must start a reconnection loop using the same Profile and Identity as the original connection
+### Scenario 1: Fail-Fast Single-Attempt Client `Open()`
+- **Given** a `ClientSocket` configured for an unreachable server endpoint
+- **When** `client.Open()` is called (either directly or via `autoConnect: true`)
+- **Then** `SocketClient.Open()` MUST perform a single dial attempt bounded by `connectTimeout` (`200ms` local / `500ms` remote / `100ms` SHM)
+- **And** if dialing or the `hello` handshake fails, any partially opened connection MUST be closed and `Open()` MUST return the error immediately without sleeping in an internal retry loop
 
-### Scenario 2: Exponential Backoff (Client)
-- **Given** a client in `reconnecting` state
-- **When** the server is still down after multiple attempts
-- **Then** the library should increase the delay between attempts (e.g. 1s, 2s, 4s, 8s)
-- **And** it should eventually cap the delay at a maximum (e.g. 1 minute)
-
-### Scenario 3: Successful Re-handshake
-- **Given** a server that has just come back online
-- **When** the client reconnects
-- **Then** it MUST perform the full `hello` protocol handshake again to re-verify identity
-- **And** once verified, it must notify the application that the socket is `Ready` again
+### Scenario 2: Delegated Backoff & Config Self-Healing in `conn_manager`
+- **Given** a persistent microservice client managed by `microservice-toolbox/pkg/conn_manager` (`FEAT-004-Connection-Resilience`)
+- **When** `SocketClient.Open()` fails or an established socket drops (`EOF` / broken pipe)
+- **Then** `conn_manager` owns the exponential backoff retry schedule and re-reads updated peer endpoints from `AppConfig` after consecutive failures
+- **And** upon successful reconnection, a fresh `SocketClient` is opened and performs the full `hello` handshake
 
 ## 🛠️ Technical Constraints
-- **Backoff**: MUST use Jittered Exponential Backoff.
-- **Status Visibility**: The application should be able to query the current connection state (`Connected`, `Reconnecting`, `Closed`).
+- **Single-Attempt Transport Layer**: `SocketClient.Open()` and `SocketConfig` MUST NOT implement autonomous infinite retry loops or hold `MaxRetries`/`RetryInterval` fields.
+- **Fleet Resilience Owner**: All jittered exponential backoff and config refresh live in `microservice-toolbox/go/pkg/conn_manager`.

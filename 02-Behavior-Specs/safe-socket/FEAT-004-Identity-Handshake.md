@@ -30,13 +30,20 @@ tags:
 - **And** it must include the `SenderID` in every packet to satisfy the stateless requirement
 - **And** the receiver must decapsulate the envelope and reconstruct a partial `HelloMsg` for the application
 
-### Scenario 3: Handshake Timeout
-- **Given** a client that opens a TCP connection but never sends a `HelloMsg`
-- **When** the server's handshake deadline (default 500ms) is reached
-- **Then** the server must abort the handshake
-- **And** it must close the connection and return an error to prevent the worker from hanging
+### Scenario 3: Two-Phase Handshake Timeout Isolation (Slow-Loris Protection)
+- **Given** a `tcp-hello` or `tls-hello` server configured with a long post-handshake runtime `Deadline` (e.g. `10m` local / `3m` Docker) and a tight `HandshakeTimeout` (`200ms` local / `500ms` remote / `100ms` SHM)
+- **When** an inbound client opens a connection and stalls (sends 0 bytes without closing or sends an incomplete/corrupt `HelloMsg` frame)
+- **Then** `SocketServer.Accept()` MUST keep `HandshakeTimeout` active on the raw transport during `proto.WaitInitiation(conn)`
+- **And** it MUST abort and close the connection immediately once `HandshakeTimeout` expires (or immediately on corrupt bytes), forcing the client to reconnect without stalling `Accept()` for the 10-minute runtime `IdleTimeout`
+- **And** ONLY after `proto.WaitInitiation(conn)` succeeds MUST `SocketServer.Accept()` call `conn.SetIdleTimeout(idleTimeout)` to upgrade the session to the long-lived post-handshake `IdleTimeout`
+
+### Scenario 4: 0-Byte Probe Resilience
+- **Given** a `tcp-hello` server listening on a bound port
+- **When** an external probe (e.g. health check or port scanner) connects and immediately closes without sending any bytes (`io.EOF` / `io.ErrUnexpectedEOF`)
+- **Then** `SocketServer.Accept()` logs at `DEBUG`, closes the transient socket, and continues waiting for valid peers
 
 ## 🛠️ Technical Constraints
 - **Serialization**: MUST use **Cap'n Proto** for `HelloMsg` and `PacketEnvelope`.
-- **Payload Extraction**: `GetIdentity()` helper must be able to peel through `HeartbeatConnection` or `HandshakeConnection` to retrieve the peer's metadata.
+- **Payload Extraction**: `GetIdentity()` helper must be able to peel through `TelemetryConnection`, `HeartbeatConnection`, `HandshakeConnection`, or `EnvelopedConnection` to retrieve the peer's metadata.
 - **Fields**: Mandatory fields in `HelloMsg`: `FromName`, `FromHost`, `FromAddress`.
+- **No Truncation**: `WaitInitiation(conn)` reads the exact frame via `conn.ReadMessage()` rather than a fixed-size buffer.

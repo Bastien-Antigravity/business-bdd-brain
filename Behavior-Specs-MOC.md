@@ -79,6 +79,7 @@ This index groups behavioral specifications for the core Bastien-Antigravity bas
 - [[FEAT-006-Graceful-Shutdown]]
 - [[FEAT-007-Reconnection-Strategy]]
 - [[FEAT-008-Resource-Boundaries]]
+- [[FEAT-009-Auto-Hello-And-WireTap-Telemetry]]
 
 ## [[Sandbox-Testing-Hub|sandbox-testing]]
 - [[FEAT-000-System-Bootstrap]]

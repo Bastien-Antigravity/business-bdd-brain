@@ -11,22 +11,23 @@ tags:
 # Feature: SafeSocket Connection Lifecycle
 
 ## Context
-SafeSocket provides a custom TCP transport layer with length-prefixed framing and heartbeat-based connection management. This spec defines the expected behavior for establishing, maintaining, and terminating SafeSocket connections.
+SafeSocket provides a polyglot length-prefixed TCP/TLS, UDP, and Shared Memory (SHM) transport layer with role-segregated facades (`ClientSocket` via `CreateClient` / `CreateClientWithConfig`, `ServerSocket` via `CreateServer` / `CreateServerWithConfig`, plus legacy `Create`), client-driven unilateral heartbeat liveness, and deterministic shutdown draining. This spec defines the expected behavior for establishing, maintaining, and terminating SafeSocket connections.
 
 ## Behavior
 
 ### Scenario: Successful connection establishment
-- **Given** a SafeSocket server is listening on a configured address
-- **When** a client initiates a connection
-- **Then** the server should accept the connection
-- **And** the heartbeat mechanism should be activated
+- **Given** a SafeSocket server is listening via `ServerSocket` (`CreateServer`)
+- **When** a client initiates a connection via `ClientSocket` (`CreateClient`)
+- **Then** the server should accept the connection after validating any configured `HelloMsg` handshake under the strict `HandshakeTimeout`
+- **And** the server should upgrade the accepted connection to its post-handshake runtime `IdleTimeout`
+- **And** the client's unilateral heartbeat mechanism should be activated at `IdleTimeout / 2.5` (while the server defaults to `HeartbeatInterval = 0`)
 
-### Scenario: Heartbeat keeps connection alive
+### Scenario: Client-driven unilateral heartbeat keeps connection alive
 - **Given** an active SafeSocket connection exists
-- **When** the heartbeat interval elapses
-- **Then** the server should send a ping frame
-- **And** the client should respond with a pong frame
-- **And** the connection should remain active
+- **When** the client's heartbeat interval (`IdleTimeout / 2.5`) elapses
+- **Then** the client should send a 0-length heartbeat frame
+- **And** the server transport (`FramedTCPSocket.Read` / `ReadMessage`, `UdpSocket`, `ShmTransport`) should transparently consume the 0-length frame, refresh its read deadline, and remain active
+- **And** the server MUST NOT spawn outbound heartbeat tickers unless explicitly configured with `HeartbeatInterval > 0`, preventing traffic storms and buffer stalls on write-only producer streams (e.g. `log-server`)
 
 ### Scenario: Zombie connection detection
 - **Given** an active SafeSocket connection exists
