@@ -16,25 +16,28 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: SHM Buffer Initialization
-- **Given** an address pointing to a file path (e.g., "/tmp/safe.shm")
-- **When** the SHM transport is initialized
-- **Then** it must create or open the file and `mmap` it into the process address space
-- **And** it must set up a circular ring buffer for bidirectional communication
+### Scenario 1: SHM Buffer Initialization, Permissions & Exclusive Ownership Claim
+- **Given** an address pointing to a backing file path (e.g., `"/tmp/safe.shm"`)
+- **When** the SHM server (`ListenShm`) and client (`ConnectShm`) initialize the transport
+- **Then** the file is created with `0600` default permissions (`DefaultShmFileMode`, overridable via `SocketConfig.ShmPerm`), sized to `67,109,888` bytes (`1024B` 128-byte cache-line-aligned header + two 32 MB directional ring buffers, 64-byte slot alignment, `16 MB` max message), and `mmap`ped into process address space
+- **And** before resetting ring indices, `ConnectShm` atomically transitions status to `StatusConnecting` (claiming exclusive ownership and rejecting concurrent live clients with `ErrShmBusy` while reclaiming crashed dead-PID or stale-activity sessions)
+- **And** each new attach increments the monotonic 64-bit `OffsetSessionGen` (`offset 656`) and transitions status to `StatusConnected` so both sides validate session continuity
 
-### Scenario 2: Zero-Copy Messaging (Spin-Wait)
-- **Given** an empty SHM buffer
+### Scenario 2: Lock-Free Ring Messaging & Adaptive Spin-Sleep Backoff
+- **Given** an established SHM ring buffer session with matching `sessionGen`
 - **When** the sender writes a message
-- **Then** it must update the "Tail" pointer in the shared memory segment
-- **And** the receiver, using a **Spin-Wait** strategy (busy loop), must detect the pointer update immediately without waiting for a kernel interrupt
+- **Then** it writes a 64-byte-aligned slot (4-byte length prefix + payload + padding) and atomically advances the ring's `Head` pointer
+- **And** the receiver detects pointer updates using an **adaptive spin-sleep backoff** (`2000` hardware pauses -> `200` `runtime.Gosched()` yields -> progressive `5µs`, `50µs`, `250µs`, `1ms` sleeps) while verifying session generation consistency (`io.EOF` on mismatch), peer PID liveness, and explicit deadlines
+- **And** `ReadMessageBounded(maxBytes)` rejects oversized frames before allocating the return slice
 
-### Scenario 3: Cleanup on Exit
+### Scenario 3: Cleanup on Exit & Crash Reclamation
 - **Given** an active SHM connection
-- **When** the socket is closed
-- **Then** it must `munmap` the memory segment
-- **And** if it was the last owner, it should attempt to delete the temporary `.shm` file from the filesystem
+- **When** `ShmTransport.Close()` is called
+- **Then** it transitions ring status to `StatusClosed` / `StatusListening`, `munmap`s the memory region, and closes the file descriptor
+- **And** it intentionally preserves (does **not** `os.Remove`) the `.shm` backing file so an active `ShmListener` can accept subsequent client re-attachments cleanly
+- **And** if a client process crashes without calling `Close()`, a subsequent client or server checks OS PID liveness (`syscall.Kill(pid, 0)`) and `LastActive` timestamps to reclaim the zombie slot safely
 
 ## 🛠️ Technical Constraints
-- **Concurrency**: MUST use atomic memory operations or spin-locks for head/tail pointer synchronization.
-- **Latency Threshold**: Heartbeats should be disabled if the deadline is `< 50ms` (SHM-specific threshold).
-- **Security**: File permissions on the `.shm` file should be restricted to the user running the processes.
+- **Memory Layout & Synchronization**: `1024B` header (128-byte cache-line-aligned atomic fields including `OffsetSessionGen` at byte `656`) + two 32 MB ring buffers (`64B` slot alignment, `16 MB` max payload); atomic head/tail pointers with adaptive spin-sleep waiting.
+- **Latency Threshold**: Heartbeats default to disabled on SHM (`Deadline = 0` infinite wait via `ResolveHybridTimeouts`), and if a deadline is manually set `< 50ms`, heartbeats remain disabled.
+- **Security**: Backing `.shm` files default to `0600` (`DefaultShmFileMode`), configurable via `SocketConfig.ShmPerm` when group-sharing is explicitly required.

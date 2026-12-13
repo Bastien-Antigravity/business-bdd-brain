@@ -16,23 +16,25 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Flushing Outbound Buffer
-- **Given** an active TCP socket with 3 messages pending in the send buffer
+### Scenario 1: Closing Outbound Stream Transport
+- **Given** an active TCP/TLS socket
 - **When** the application calls `Close()`
-- **Then** the library should attempt to flush all pending writes to the kernel
-- **And** it should send a TCP FIN packet to notify the peer of a graceful closure
+- **Then** the library closes the underlying `net.Conn` cleanly (sending a TCP FIN packet after any already-written kernel buffer data) and unblocks any concurrent blocked `Read` / `ReadMessage` calls
 
-### Scenario 2: Terminating Background Tasks
-- **Given** a socket with active Heartbeat and Reconnection background goroutines
+### Scenario 2: Deterministic Synchronous Termination of Background Workers
+- **Given** an active connection or listener with background workers (`HeartbeatConnection` ticker, `ReliableConnection` RUDP retry loop, or `UdpListener` demux and session-reaper loops — reconnection orchestration lives externally in `microservice-toolbox/conn_manager`)
 - **When** `Close()` is called
-- **Then** all background tasks must be signaled to stop via a `stop` channel
-- **And** the library must wait for these tasks to exit before returning from `Close()` to prevent goroutine leaks
+- **Then** each worker is signaled via its `stop` channel (protected by `sync.Once`)
+- **And** `Close()` synchronously waits on each worker's `done` channel (`doneHeartbeat`, `retryDone`, `demuxDone`, `reaperDone`) before returning so zero background goroutines leak past `Close()`
+- **And** if WireTap telemetry is active, `FlushTelemetry(timeout)` waits on a barrier event acknowledged by the lazy telemetry worker so all previously queued callbacks finish executing before timeout
 
-### Scenario 3: Immediate Close (Force)
-- **Given** a hung connection that is not responding to FIN
-- **When** a `ForceClose()` or timeout is triggered during shutdown
-- **Then** the library should abruptly terminate the raw connection and release all file descriptors
+### Scenario 3: Bounded Server Draining (`ShutdownTimeout`) & Client Dial Cancellation
+- **Given** a running `SocketServer` with active connections or a `SocketClient` mid-dial in `Open()`
+- **When** `SocketServer.Close()` is invoked
+- **Then** the server atomically transitions to closing state under the same mutex governing `sync.WaitGroup` and `activeConns` registration (preventing any post-shutdown connection registration), closes the listener, waits for active handlers to drain up to `SocketConfig.ShutdownTimeout` (default `5s`), and force-closes any remaining active connections via `closeOuter()` before completing
+- **When** `SocketClient.Close()` is invoked while `Open()` is dialing
+- **Then** `Close()` cancels the in-flight TCP/TLS dial `context.Context` immediately (without waiting for the full connect timeout) and ensures any concurrently opened transport is closed immediately before returning to `CLOSED`
 
 ## 🛠️ Technical Constraints
-- **Concurrency**: MUST use `sync.Once` to ensure `Close()` is only executed once.
-- **Cleanup**: All associated `mmap` regions (SHM) or file handles MUST be released.
+- **Idempotency & Lifecycle Ordering**: `Close()` is safe to call concurrently or multiple times (`sync.Once` / state machine), never leaves orphaned transports, and releases all `mmap` regions (SHM) and file descriptors.
+- **No `ForceClose()` API**: Bounded force-close of stalled server sessions is built directly into `SocketServer.Close()` via `SocketConfig.ShutdownTimeout`.

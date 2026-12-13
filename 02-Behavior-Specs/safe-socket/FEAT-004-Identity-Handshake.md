@@ -23,12 +23,12 @@ tags:
 - **And** the message must contain the client's `AppName`, `Hostname`, and `LocalAddress`
 - **And** the server must block the `Accept()` call until the `HelloMsg` is successfully received and parsed
 
-### Scenario 2: Stateless Identity (UDP Envelope)
-- **Given** a UDP connection using the `hello` protocol
+### Scenario 2: Stateless Identity (UDP Envelope — Unauthenticated)
+- **Given** a UDP connection using the `udp-hello` profile
 - **When** a payload is sent
-- **Then** the library must wrap the payload in a `PacketEnvelope`
-- **And** it must include the `SenderID` in every packet to satisfy the stateless requirement
-- **And** the receiver must decapsulate the envelope and reconstruct a partial `HelloMsg` for the application
+- **Then** `EnvelopedConnection` wraps the payload in a Cap'n Proto `PacketEnvelope` carrying `SenderID` in every datagram
+- **And** on receive, the hot path calls `HelloProtocol.DecapsulateSender` to extract `(senderID, payload)` without allocating a Cap'n Proto `HelloMsg` per packet, lazily materializing and caching a partial `HelloMsg` only when `GetLastIdentity()` / `GetIdentity()` is queried
+- **And** `GetPeerVerification(conn)` classifies UDP envelope identity strictly as `PeerAuthClaimed` (unauthenticated — UDP `PacketEnvelope` provides no cryptographic sender authentication or replay protection)
 
 ### Scenario 3: Two-Phase Handshake Timeout Isolation (Slow-Loris Protection)
 - **Given** a `tcp-hello` or `tls-hello` server configured with a long post-handshake runtime `Deadline` (e.g. `10m` local / `3m` Docker) and a tight `HandshakeTimeout` (`200ms` local / `500ms` remote / `100ms` SHM)
@@ -42,8 +42,16 @@ tags:
 - **When** an external probe (e.g. health check or port scanner) connects and immediately closes without sending any bytes (`io.EOF` / `io.ErrUnexpectedEOF`)
 - **Then** `SocketServer.Accept()` logs at `DEBUG`, closes the transient socket, and continues waiting for valid peers
 
+### Scenario 5: Cryptographic mTLS Identity Binding & `PeerVerification`
+- **Given** a `tls-hello` or `auto-hello` server with client certificate verification enabled (`VerifyClient: true` — which fails fast at listener startup if `CAFile` is empty)
+- **When** a client connects over mTLS and sends `HelloMsg.FromName`
+- **Then** `SocketServer.Accept()` verifies `HelloMsg.FromName` against the leaf client certificate's `VerifiedPeerNames` (X.509 Subject CN or `spiffe://.../sa/<service>/node/<node>` URI SAN)
+- **And** if `ClientCertRequired` is true and the certificate has empty `VerifiedPeerNames` or no matching service name, the server rejects and closes the connection immediately (fail-closed)
+- **And** `safesocket.GetPeerVerification(conn)` returns a typed `PeerVerification` distinguishing `PeerAuthNone`, `PeerAuthClaimed` (plaintext/UDP/SHM), `PeerAuthTLSVerified`, and `PeerAuthServiceAuthenticated` (`IsAuthenticated() == true`)
+- **And** when `SocketConfig.RequireVerifiedIdentity: true` is configured, `SocketServer.Accept()` rejects any connection whose verification level is below `PeerAuthServiceAuthenticated`
+
 ## 🛠️ Technical Constraints
-- **Serialization**: MUST use **Cap'n Proto** for `HelloMsg` and `PacketEnvelope`.
-- **Payload Extraction**: `GetIdentity()` helper must be able to peel through `TelemetryConnection`, `HeartbeatConnection`, `HandshakeConnection`, or `EnvelopedConnection` to retrieve the peer's metadata.
+- **Serialization**: Uses **Cap'n Proto** for `HelloMsg` and `PacketEnvelope`.
+- **Payload & Verification Extraction**: `GetIdentity(conn)` and `GetPeerVerification(conn)` peel through `TelemetryConnection`, `HeartbeatConnection`, `HandshakeConnection`, `ReliableConnection`, and `EnvelopedConnection` wrappers.
 - **Fields**: Mandatory fields in `HelloMsg`: `FromName`, `FromHost`, `FromAddress`.
 - **No Truncation**: `WaitInitiation(conn)` reads the exact frame via `conn.ReadMessage()` rather than a fixed-size buffer.

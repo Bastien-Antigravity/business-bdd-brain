@@ -16,11 +16,13 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Fail-Fast Single-Attempt Client `Open()`
-- **Given** a `ClientSocket` configured for an unreachable server endpoint
-- **When** `client.Open()` is called (either directly or via `autoConnect: true`)
-- **Then** `SocketClient.Open()` MUST perform a single dial attempt bounded by `connectTimeout` (`200ms` local / `500ms` remote / `100ms` SHM)
-- **And** if dialing or the `hello` handshake fails, any partially opened connection MUST be closed and `Open()` MUST return the error immediately without sleeping in an internal retry loop
+### Scenario 1: Fail-Fast Single-Attempt Client `Open()` & State Machine Serialization
+- **Given** a `ClientSocket` configured for an unreachable or slow server endpoint
+- **When** `client.Open()` is called (either directly, concurrently from multiple goroutines, or via `autoConnect: true`)
+- **Then** `SocketClient`'s 4-state lifecycle (`CLOSED -> OPENING -> OPEN -> CLOSING -> CLOSED`) allows only one in-flight dial attempt at a time (concurrent `Open()` calls fail fast immediately)
+- **And** the dial attempt is bounded by `connectTimeout` (`200ms` local / `500ms` remote / `100ms` SHM) via `ConnectContext` / `ConnectTLSContext` so calling `Close()` cancels dialing immediately
+- **And** if dialing or the `hello` handshake fails, any partially opened connection is closed and `Open()` resets to `CLOSED` and returns the error immediately without sleeping in an internal retry loop
+- **And** once `OPEN`, steady-state `Read`/`Write` operations read the active transport lock-free via `atomic.Pointer`
 
 ### Scenario 2: Delegated Backoff & Config Self-Healing in `conn_manager`
 - **Given** a persistent microservice client managed by `microservice-toolbox/pkg/conn_manager` (`FEAT-004-Connection-Resilience`)
@@ -28,6 +30,14 @@ tags:
 - **Then** `conn_manager` owns the exponential backoff retry schedule and re-reads updated peer endpoints from `AppConfig` after consecutive failures
 - **And** upon successful reconnection, a fresh `SocketClient` is opened and performs the full `hello` handshake
 
+### Scenario 3: Reliable UDP (`udp-reliable`) Bounded In-Order Retransmission & Terminal Delivery Failure
+- **Given** a `udp-reliable` session wrapped by `ReliableConnection` (17-byte wire header `[Type:1][Seq:8][Ack:8]`)
+- **When** datagrams arrive out of order, duplicate, or suffer packet loss
+- **Then** the receiver buffers out-of-order packets in a bounded `reorderBuf` (window `rudpMaxWindow = 256`), suppresses duplicates, and delivers contiguous sequences in strict order via `readyQueue` (serialized under `readMu`)
+- **And** the sender bounds unacknowledged in-flight packets to `rudpMaxWindow = 256` (`ErrSendWindowFull` when full) and retries up to `5` times at `50ms` intervals
+- **And** if an unacknowledged packet exhausts all retries, `ReliableConnection` transitions to a terminal failed state (`ErrDeliveryFailed`) surfaced on subsequent `Read`/`Write` calls rather than silently discarding the packet
+
 ## 🛠️ Technical Constraints
-- **Single-Attempt Transport Layer**: `SocketClient.Open()` and `SocketConfig` MUST NOT implement autonomous infinite retry loops or hold `MaxRetries`/`RetryInterval` fields.
+- **Single-Attempt Transport Layer**: `SocketClient.Open()` and `SocketConfig` MUST NOT implement autonomous infinite reconnect loops or hold `MaxRetries`/`RetryInterval` fields.
 - **Fleet Resilience Owner**: All jittered exponential backoff and config refresh live in `microservice-toolbox/go/pkg/conn_manager`.
+- **RUDP Scope**: Packet-level retransmission is scoped strictly to `udp-reliable` (`ReliableConnection`), bounded to `5` retries × `50ms` with explicit terminal failure (`ErrDeliveryFailed`).

@@ -21,8 +21,8 @@ This glossary defines the shared terminology used across all Behavior-Driven Dev
 
 | Term | Definition |
 |------|-----------|
-| **SafeSocket** | The custom TCP transport layer using length-prefixed framing for reliable message delivery. |
-| **Heartbeat** | A periodic ping/pong mechanism to detect zombie connections in SafeSocket. |
+| **SafeSocket** | The universal multi-transport layer (`TCP`, `TLS` / dual-mode `auto-hello`, `UDP` / ordered `udp-reliable`, and `SHM`) using 4-byte Big-Endian length framing on stream transports and 64-byte-aligned ring slots on shared memory. |
+| **Heartbeat** | A client-driven unilateral 0-length frame (`0x00000000`) sent at `IdleTimeout / 2.5` during idle periods to refresh persistent SafeSocket read deadlines (servers remain passive and detect dead peers via `os.ErrDeadlineExceeded`). |
 | **Flexible Logger** | The client-side logging facade that abstracts concrete logging implementations. |
 | **Universal Logger** | The ecosystem-wide logging interface standard that all services implement. |
 | **Distributed Config** | The configuration library providing environment-first bootstrapping with file resolution. |

@@ -16,23 +16,26 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Maximum Message Size (OOM Protection)
-- **Given** a `FramedTCP` connection with a configured `MaxPayloadSize` of 64MB
-- **When** a peer sends a 4-byte header indicating a 1GB payload
-- **Then** the library must immediately reject the message without allocating the 1GB buffer
-- **And** it must close the connection and log a protocol violation error
+### Scenario 1: Maximum Message Size & Caller-Bounded Pre-Allocation Guards (OOM Protection)
+- **Given** a `FramedTCPSocket` (`const MaxPayloadSize = 64 * 1024 * 1024`), `ShmTransport` (`16 MB` max message), or `UdpSocket` / `ReliableConnection` (`65507 B` / `65490 B` datagram limits)
+- **When** a peer sends a 4-byte TCP header indicating a payload `> 64 MB`
+- **Then** `peekFrameHeader` rejects the message **before** allocating the payload slice, closes the connection immediately, and returns `ErrFrameTooLarge`
+- **And** when callers with smaller fixed buffers (such as `cgo_bridge.Receive`) invoke `BoundedMessageReader.ReadMessageBounded(maxBytes)`, frames exceeding `maxBytes` are rejected before allocating the payload slice
 
-### Scenario 2: Maximum Concurrent Connections (Server)
-- **Given** a `SocketServer` with a `MaxConnections` limit of 1000
-- **When** the 1001st client attempts to connect
-- **Then** the server should refuse the connection or immediately close it
-- **And** it should continue serving the existing 1000 clients without degradation
+### Scenario 2: Bounded UDP Session Table & RUDP Sliding Window Caps
+- **Given** a `UdpListener` or `ReliableConnection` receiving high-volume or spoofed peer traffic
+- **When** concurrent UDP peer sessions exceed `maxUDPSessions = 4096` or a per-session `64`-packet receive queue or `128`-slot `acceptChan` saturates
+- **Then** `UdpListener` drops excess new sessions (incrementing atomic `DroppedSessions()`) or oldest queued packets (incrementing atomic `DroppedPackets()`) without blocking the demux loop, while the background session reaper reclaims idle sessions (respecting infinite-wait `readDeadlineNs == 0` mode)
+- **And** `ReliableConnection` caps both unacknowledged in-flight outbound packets and out-of-order receive buffering to `rudpMaxWindow = 256` (`ErrSendWindowFull` when full)
+- **Note (TCP/TLS `SocketServer`)**: `SocketServer` tracks active connections for deterministic `ShutdownTimeout` draining, but does **not** implement an in-library `MaxConnections` field (relying on OS/container file descriptor limits; in-library connection capping is `[PLANNED]` only if required).
 
-### Scenario 3: Buffer Pool Usage
-- **Given** a high-frequency connection
-- **When** multiple messages are sent/received
-- **Then** the library should use a `sync.Pool` for byte buffers (if applicable) to reduce Garbage Collector pressure and memory fragmentation
+### Scenario 3: Allocation Discipline (No `sync.Pool` Overclaim)
+- **Given** a high-frequency SafeSocket connection (`safe-socket` does **not** use `sync.Pool`)
+- **When** small framed messages (`<= 508` bytes, including 0-byte heartbeats) are written on `FramedTCPSocket`
+- **Then** `FramedTCPSocket.Write` reuses its inline `smallWriteBuf [512]byte` under `writeMu` (`0 B/op, 0 allocs/op` verified by `BenchmarkFramedTCP_SmallFrameZeroAlloc`)
+- **And** large cleartext TCP writes use `net.Buffers` (`writev`) scatter-gather I/O, `ReliableConnection` reuses a single per-connection 64 KB `readScratch` slice under `readMu`, and `EnvelopedConnection` calls `DecapsulateSender` on the hot path to avoid per-datagram Cap'n Proto `HelloMsg` allocation
 
 ## 🛠️ Technical Constraints
-- **Defaults**: `MaxPayloadSize` should default to **64MB** unless overridden.
-- **Protocol**: If a boundary is crossed, the connection MUST be closed (Fail-Fast) as it is considered "unreliable" or "compromised."
+- **Compile-Time Caps**: `MaxPayloadSize = 64MB` (TCP/TLS), `16MB` (SHM), `65507B` / `65490B` (UDP/RUDP), `maxUDPSessions = 4096`, `rudpMaxWindow = 256`, telemetry channel capacity `1024` (with `DroppedTelemetryEvents()` / `ProcessedTelemetryEvents()`).
+- **Fail-Closed Framing**: Oversized TCP headers (`> MaxPayloadSize`), mid-header EOFs (`1..3` bytes), and incomplete TCP frame bodies immediately close the connection so stream boundaries can never desynchronize.
+- **CGO Boundary Validation**: `cmd/libsafesocket` and `src/cgo_bridge` validate pointers, negative/oversized lengths (`<= MaxPayloadSize`), non-finite timeouts (`NaN`/`Inf`), and socket handles before pointer conversion, and expose `SafeSocket_ReceiveAlloc` / `SafeSocket_FreeBuffer` (`SAFE_SOCKET_ABI_VERSION = 1`).
