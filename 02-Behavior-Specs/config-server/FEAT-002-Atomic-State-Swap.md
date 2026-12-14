@@ -16,26 +16,24 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Non-Blocking Reads
-- **Given** a service performing a `GET_DUMP` request (reading 1000+ keys)
-- **When** simultaneously a `SET_UPDATE` occurs for a subset of those keys
-- **Then** the reader must receive a consistent snapshot of the state as it existed at the start of the request
-- **And** the reader must NOT be blocked by the writer
+### Scenario 1: Consistent Snapshot Reads
+- **Given** a reader calling `Store.Get()` (or a client issuing `GET_SYNC` / `FULL_REFRESH`)
+- **When** simultaneously a `PUT_SYNC` or `DELETE_SYNC` mutation occurs
+- **Then** `Store.Get()` returns a consistent immutable snapshot 100% lock-free with zero allocations (`BenchmarkStore_Get`)
+- **And** `GET_SYNC` calls `Store.GetWithVersion()` (brief `mu` lock, zero allocations per `BenchmarkStore_GetWithVersion`) under `s.broadcastMu` so the returned snapshot, `Version`, and subsequent broadcasts arrive in strict FIFO revision order
 
-### Scenario 2: Atomic Update (Copy-on-Write)
+### Scenario 2: Atomic Update (Copy-on-Write) & Endpoint Uniqueness
 - **Given** an existing configuration `S1`
-- **When** an update `U` arrives
-- **Then** the server must create a copy of `S1`
-- **And** apply `U` to the copy to create `S2`
-- **And** use `atomic.Pointer` (`s.config.Store(&newConfig)`) to atomically swap the global state with `S2`
-- **And** the switch from `S1` to `S2` must be instantaneous and 100% lock-free for all readers
+- **When** a `PUT_SYNC` update `U` arrives
+- **Then** `UpdateAtomicWithVersion` creates a sandbox copy of `S1`, applies `U`, and validates `validateUniqueStoreEndpoints` (rejecting colliding `IP:Port` payloads with `ConfigMsg_ERROR` without mutating `S1`)
+- **And** upon success, atomically swaps `s.config.Store(&committed)` and increments `s.version`
 
-### Scenario 3: Update Concurrency (Serialized Writers)
+### Scenario 3: Update Concurrency (Serialized Writers & Opt-in OCC)
 - **Given** two simultaneous update requests from different clients
 - **When** they attempt to write to the store
-- **Then** the server must serialize these writes (e.g. via `writeMu sync.Mutex`) to prevent lost updates
-- **And** the final state must reflect the chronological order of the updates
+- **Then** the server serializes writes via `mu sync.Mutex` (with optional OCC check when `Version > 0`, returning `ErrVersionMismatch` / `version mismatch conflict` on divergence)
+- **And** the final state reflects the committed monotonic version order
 
 ## 🛠️ Technical Constraints
-- **Mechanism**: MUST use Go's `atomic.Pointer[ConfigMap]` for lock-free reads (`s.config.Load()`) and `sync.Mutex` (`writeMu`) for serialized Copy-On-Write updates.
-- **Efficiency**: Deep copies should only be performed if an update actually occurs.
+- **Mechanism**: MUST use Go's `atomic.Pointer[ConfigMap]` for lock-free reads (`Store.Get()`) and `mu sync.Mutex` for serialized Copy-On-Write updates (`UpdateAtomicWithVersion`, `UpdateSectionWithVersion`, `ReplaceWithVersion`).
+- **Efficiency**: Single-section administrative mutations (`UpdateSection`) clone only the modified section map (`BenchmarkStore_UpdateSection`).

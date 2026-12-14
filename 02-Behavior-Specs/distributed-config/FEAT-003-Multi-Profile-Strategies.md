@@ -19,16 +19,15 @@ tags:
 ### Scenario 1: Production Strategy (Full Sync)
 - **Given** the "production" profile is active
 - **When** the library initializes
-- **Then** it must attempt to connect to the remote Config Server
-- **And** it must perform a bidirectional sync (GET all keys, PUT local overrides)
-- **And** it must fail to boot if the Config Server is unreachable
+- **Then** it must validate local/env profile IPs (`CheckProductionIPs`) and unique `(IP, Port)` endpoints (`ValidateUniquePorts`) before opening a socket
+- **And** it must attempt to connect to the remote Config Server (`GET_SYNC`) and start background `Watch()` self-healing
+- **And** if the Config Server is temporarily unreachable at startup while a valid local/env seed satisfies mandatory services (`log_server`, `config_server`) and unique ports, it must log a `WARNING` and boot with a disconnected client scheduled for background `Watch()` recovery (failing fast if mandatory services, profile IPs, or unique ports fail validation)
 
 ### Scenario 2: Staging Strategy (Read-Only Sync)
-- **Given** the "staging" profile is active
+- **Given** the "staging" profile is active (`ReadOnly: true`, `RequireFile: true`)
 - **When** the library initializes
-- **Then** it must connect to the remote Config Server
-- **And** it must perform a READ-ONLY sync (GET only)
-- **And** it must block any local `Set()` calls from propagating to the server
+- **Then** it requires a local YAML file, connects to the remote Config Server for read-only synchronization (`GET_SYNC` + `Watch()`), disables outbound `Sync()`
+- **And** `SetWithOutcome`, `SetWithOCC`, and `DeleteKeysWithOutcome` must return `WriteRejected` without propagating mutations to the server (legacy `Set()` mutates locally only)
 
 ### Scenario 3: Standalone Strategy (Offline)
 - **Given** the "standalone" profile is active
@@ -37,11 +36,11 @@ tags:
 - **And** it should rely exclusively on local YAML files and Environment Variables
 - **And** the Service Registry should be empty or populated from local mocks
 
-### Scenario 4: Test Strategy (Local Defaults)
+### Scenario 4: Test Strategy (CloudStrategy Delegation)
 - **Given** the "test" profile is active
 - **When** the library initializes
-- **Then** it should bootstrap with local test defaults (e.g., `127.0.0.1`)
-- **And** it can optionally connect to a local mock Config Server if configured
+- **Then** it delegates to `CloudStrategy` (`Profile: "test"`, `RequireFile: true`) with zero hardcoded `127.0.0.1` or `127.0.0.2` defaults
+- **And** it enforces `CheckTestIPs` when `CHECK_TEST_IPS=true`, enforces `ValidateUniquePorts()`, and syncs with `config-server` when reachable
 
 ## 🛠️ Technical Constraints
 - **Profiles**: Supported values: `production`, `staging`, `test`, `standalone`.

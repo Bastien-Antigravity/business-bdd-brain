@@ -8,27 +8,25 @@ tags:
 - '#state/active'
 - '#zone/3-fleet'
 ---
-# Feature: Memory Space Unification
+# Feature: Single-Library Handle Memoization & Process-Wide Consistency
 
 ## 🎯 Business Intent
-- **User Story**: As a polyglot system architect, I want different libraries (like `libdistconf` and `libunilog`) in the same process to share the same configuration state so that an update in one is immediately visible in the other.
-- **Problem Solved**: Prevents "Configuration Drift" within a single process where different modules have different views of the system state.
+- **User Story**: As a polyglot system architect, I want all modules in a non-Go process (Python, Rust, C++, VBA) that call `libdistconf` to load and reuse a single memoized `libdistconf` shared library instance so that configuration handles remain valid and consistent across callers without duplicate runtime initialization.
+- **Problem Solved**: Prevents duplicate `dlopen` loads, `dlclose` crashes (ADR-002), and inconsistent handle tables within a process calling `libdistconf`.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Shared Facade Store
-- **Given** two separate Go-based shared libraries (`libA.so`, `libB.so`) loaded into a Python process
-- **And** both libraries import the same `src/cgo_bridge` package
-- **When** `libA` updates a configuration value via its handle
-- **Then** the global `FacadeStore` in the shared Go runtime should be updated
-- **And** `libB` should immediately see the updated value when reading from its own handle referencing the same session
+### Scenario 1: Single Memoized `libdistconf` Instance
+- **Given** a Python, Rust, or C++ process loading `libdistconf` across multiple components
+- **When** components initialize or access handles through the memoized library loader (`LIB_CACHE` in Rust, module singleton in Python/C++)
+- **Then** all calls resolve against the same `libdistconf` `FacadeStore` (`map[uintptr]*ConfigSession`)
+- **And** updates applied to a session handle are immediately visible to any caller referencing that handle
 
-### Scenario 2: Global Handler Registry
-- **Given** a configuration session with an active `ConfigProtoHandler` (network sync)
-- **When** a remote update arrives via the socket
-- **Then** the update should be applied to the shared `FacadeStore`
-- **And** all libraries (Logging, Networking, Business Logic) sharing that process space must see the new configuration simultaneously
+### Scenario 2: Cross-Library Boundary (`libdistconf` vs. `libunilog` / `libnotif`)
+- **Given** separate Go `-buildmode=c-shared` libraries (`libdistconf`, `libunilog`, `libnotif`) loaded into the same host process
+- **When** a microservice initializes logging or notifications from `AppConfig`
+- **Then** the host toolbox passes resolved configuration values explicitly across FFI boundaries rather than assuming two separate Go `c-shared` binaries share a Go heap or `FacadeStore`
 
 ## 🛠️ Technical Constraints
-- **Package Integrity**: The `src/cgo_bridge` MUST NOT contain `//export` statements to allow multiple packages to import it without symbol collisions.
-- **Runtime**: This feature relies on the Go runtime being shared across all loaded `.so` / `.dylib` files in the process.
+- **Package Integrity**: `src/cgo_bridge` MUST NOT contain `//export` statements; C exports live exclusively in `cmd/libdistconf/main.go`.
+- **Static Loading Law (ADR-002)**: Once `libdistconf` is loaded into a process, it MUST remain memoized and MUST NOT be unloaded via `dlclose`.

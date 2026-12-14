@@ -15,10 +15,9 @@ tags:
 - **Problem Solved**: Enables zero-downtime configuration updates using a non-blocking, thread-safe synchronization mechanism.
 
 ## ✅ Acceptance Criteria (Definition of Done)
-- [x] Logic implemented according to scenarios.
-- [ ] **FAILED AUDIT (2026-05-02)**: GetAddress/GetCapability helpers cache static YAML values and ignore live updates.
-- [ ] Unit tests pass for all scenarios.
-- [ ] RCU atomic swap verified.
+- [x] Logic implemented according to scenarios (`ResolveCapability` and `getAddr` merge static `capabilities` with atomic `LiveConfig` overrides).
+- [x] Unit and concurrency race tests pass for all scenarios (`src/core/config_test.go`, `src/core/capability_concurrency_test.go`, `src/network/protocol_correlation_test.go`).
+- [x] RCU atomic swap (`RuntimeSnapshot`, `LiveConfig`, CAS `capabilities`) and zero-allocation `Get(section, key)` (`BenchmarkConfig_Get`) verified.
 
 ## 🎬 Scenarios (Gherkin)
 
@@ -35,13 +34,14 @@ tags:
 - **Then** the library must trigger the registered callback with the new value
 - **And** the callback must be executed in a non-blocking manner (or handled by the user's thread pool)
 
-### Scenario 3: Local to Remote Propagation (Production Only)
-- **Given** a service running in "production"
-- **When** the application calls `cfg.Set("my_key", "my_value")`
-- **Then** the library must update the local `LiveConfig` map
-- **And** it must immediately attempt to push this update to the remote Config Server via `PUT_SYNC`
+### Scenario 3: Authoritative Remote Propagation & Offline Rejection (Production / Test)
+- **Given** a service running in "production" or "test"
+- **When** the application calls `cfg.Set(updates)`, `cfg.SetSingle(section, key, val)`, or `cfg.SetWithOutcome(updates, expectedVersion)`
+- **Then** the library must push the delta to `config-server` via `PUT_SYNC` and wait for a correlated `ACK` (`WriteCommitted`, confirming an **in-memory** server commit; disk persistence on `config-server` is async/debounced) before applying the mutation locally
+- **And** if `config-server` is offline, it must return `(WriteRejected, ErrConfigServerOffline)` without mutating local runtime state
+- **And** intentional process-local overrides must be requested explicitly via `cfg.SetLocalOnly(updates)` (`WriteLocalOnly`)
 
 ## 🛠️ Technical Constraints
-- **Concurrency**: MUST use `atomic.Pointer` (Read-Copy-Update) for the configuration storage.
-- **Transport**: Remote sync MUST use the `safe-socket` framed TCP protocol.
-- **Format**: Dynamic updates MUST use a flexible JSON-based key-value structure.
+- **Concurrency**: MUST use `atomic.Pointer` (`RuntimeSnapshot`, `LiveConfig`, and lock-free CAS `capabilities`) for lock-free reads (`Get(section, key)` zero-allocation per `BenchmarkConfig_Get`).
+- **Transport**: Remote sync MUST use the `safe-socket` dual-mode `auto-hello` framed TCP/mTLS protocol with `request_id` correlation and `(server_epoch, Version)` monotonicity checks.
+- **Format**: Dynamic updates MUST use a flexible JSON-based key-value structure wrapped in Protobuf `ConfigMsg`.

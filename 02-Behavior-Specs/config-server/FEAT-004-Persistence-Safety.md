@@ -16,25 +16,24 @@ tags:
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Persistent Save on Update
-- **Given** a successful configuration update
-- **When** the memory state is swapped
-- **Then** the server must immediately trigger a write to `config_store.json`
-- **And** the write must be atomic (e.g. write to a temp file and rename) to prevent file corruption during a crash
+### Scenario 1: Asynchronous Debounced Save vs. Synchronous Commit
+- **Given** a successful configuration update (`PUT_SYNC` / `DELETE_SYNC` / `SetConfig`)
+- **When** the in-memory `Store` state is swapped
+- **Then** the server returns `ACK` confirming **in-memory** acceptance and marks the server `dirty` via `TriggerSave()`
+- **And** the background `persistenceWorker` flushes dirty state + `__store_version__` every **1 second** via atomic write-to-temp + `Sync()` + `os.Rename` + directory `Sync()` (`SaveWithVersion`), re-marking `dirty` on transient errors
+- **And** administrative `PersistConfig` calls and graceful `lifecycle.Manager` shutdown commit synchronously to disk via `SaveSync()` / `SaveWithVersion()`
 
 ### Scenario 2: Restore on Startup
-- **Given** an existing `config_store.json` file with 500 keys
+- **Given** an existing `config_store.json` file (versioned `__store_data__`/`__store_version__` envelope or legacy flat JSON)
 - **When** the Config Server starts up
-- **Then** it must read the file and populate the in-memory store before accepting any client connections
-- **And** it must log the number of keys successfully restored
+- **Then** `pm.LoadWithVersion()` reads the file and restores both data and monotonic version into `Store` (merged with `AppConfig` static baseline capabilities) before accepting client connections
 
-### Scenario 3: Corrupted Store Handling
+### Scenario 3: Corrupted or Unreadable Store Handling
 - **Given** a corrupted or unreadable `config_store.json`
 - **When** the server starts
 - **Then** it must NOT crash
-- **And** it should revert to a "Safe Empty" state or a predefined backup
-- **And** it must sound a critical alarm (Error Log) to the administrators
+- **And** it logs a `WARNING` (`Failed to load config persistence: ...`) and falls back to an empty dynamic `Store` merged with the static `AppConfig` baseline
 
 ## 🛠️ Technical Constraints
-- **File Format**: Standard JSON.
-- **Atomicity**: Use `rename` system calls for file persistence to ensure "all-or-nothing" writes.
+- **File Format**: Pretty-printed JSON (`__store_version__` + `__store_data__` envelope when `version > 0`; backward-compatible with legacy flat JSON).
+- **Atomicity**: MUST use `os.CreateTemp`, explicit `tmpFile.Sync()`, atomic `os.Rename`, and parent directory `Sync()` (`src/store/persistence.go`).

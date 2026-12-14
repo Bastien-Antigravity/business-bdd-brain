@@ -37,5 +37,5 @@ tags:
 - **And** the library MUST NOT be unloaded via `dlclose` due to Go runtime limitations
 
 ## 🛠️ Technical Constraints
-- **State Management**: MUST use a centralized `FacadeStore` in the Go bridge to share state between `libdistconf` and `libunilog`.
-- **String Handling**: C-strings returned to the caller MUST be freed by the caller or managed via a buffer to prevent memory leaks.
+- **State Management**: MUST use a centralized `FacadeStore` inside `libdistconf` (`src/cgo_bridge/initialize.go`) mapping `uintptr` handles to `ConfigSession` instances with atomic per-session reference counting (separate Go `c-shared` libraries such as `libunilog` have independent Go runtimes and receive resolved configuration values explicitly across FFI).
+- **String Handling**: C-strings returned to the caller MUST be freed via `DistConf_FreeString` (except static thread-local error strings from `DistConf_GetLastError`).

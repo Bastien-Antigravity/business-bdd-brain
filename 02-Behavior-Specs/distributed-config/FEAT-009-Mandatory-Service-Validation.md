@@ -36,6 +36,11 @@ tags:
 - **Then** it should detect the missing field within the schema
 - **And** return a validation error
 
+### Scenario 4: Duplicate Endpoint `(IP, Port)` Rejection
+- **Given** a configuration where two capabilities (or TCP/gRPC/REST endpoints) bind to the same `(IP, Port)` (accounting for `localhost == 127.0.0.1`, bracketed IPv6, and `0.0.0.0`/`::` wildcards)
+- **When** `ValidateUniquePorts()` runs during strategy load or `ApplyFileOverride`
+- **Then** it must return a `"duplicate endpoint detected"` error fail-fast before contacting `config-server` or starting `Watch()`
+
 ## 🛠️ Technical Constraints
-- **Scope**: Validation MUST cover at least `log_server` and `config_server`.
-- **Timing**: Validation MUST occur after YAML loading and environment expansion, but BEFORE any network activity or business logic starts.
+- **Scope**: Validation MUST cover mandatory services (`log_server` and `config_server` via `ValidateMandatoryServices()`) AND unique `(IP, Port)` enforcement across TCP, gRPC, and REST (`ValidateUniquePorts()`).
+- **Timing**: Profile IP and unique-port validation MUST occur after YAML loading and environment expansion BEFORE any network activity (`CloudStrategy.Load`), and again post-hydration alongside `ValidateMandatoryServices()` before starting `Watch()` or `Sync()`.

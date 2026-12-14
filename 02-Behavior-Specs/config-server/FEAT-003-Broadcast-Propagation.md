@@ -18,24 +18,21 @@ tags:
 
 ### Scenario 1: State Propagation
 - **Given** 10 microservices connected to the Config Server
-- **When** a configuration key `market_open` is changed via an admin tool
-- **Then** the Config Server must immediately identify all active listener sockets
-- **And** it must push a `PROPAGATE_UPDATE` message to every socket
-- **And** the message must contain the new key/value pair
+- **When** a configuration key `market_open` is changed via `PUT_SYNC`, REST, gRPC, or Telegram
+- **Then** the Config Server dereferences its atomic `listeners` map under `broadcastMu`
+- **And** it pushes a `BROADCAST_SYNC` delta message stamped with `Version` and `server_epoch` (no `request_id`) into every client's 64-slot non-blocking mailbox
 
-### Scenario 2: Handling Disconnected Clients
-- **Given** a service that was just disconnected (e.g. crash)
-- **When** a broadcast occurs
-- **Then** the server must detect the closed socket
-- **And** it must gracefully remove the socket from the `Listeners` pool
-- **And** it must NOT allow one dead socket to delay the broadcast to other healthy sockets (Async Broadcast)
+### Scenario 2: Handling Disconnected or Slow Clients
+- **Given** a client that disconnected or has a transiently saturated 64-slot mailbox
+- **When** a broadcast or direct response occurs
+- **Then** disconnected clients (`<-mailbox.done`) are skipped and removed cleanly without ever closing `mailbox.send`
+- **And** on **broadcast** overflow, the server marks `needsRefresh = true` to elevate the next broadcast to `FULL_REFRESH` without dropping the connection; on **direct-response** mailbox overflow under `broadcastMu`, the server calls `mailbox.Close()` so the client reconnects cleanly with a fresh `GET_SYNC` snapshot
 
-### Scenario 3: Partial vs Full Propagation
-- **Given** a single key update
+### Scenario 3: Partial vs Full Propagation & Registry Discovery
+- **Given** a non-deletion key update versus a deletion (`DELETE_SYNC` / `"__DELETED__"`) or registry shift
 - **When** broadcasting
-- **Then** the server should prefer "Delta Updates" (sending only the changed key) to save bandwidth
-- **But** it must support "Full Refresh" if requested by a client upon reconnection
+- **Then** standard updates send `BROADCAST_SYNC` deltas, deletions send authoritative `FULL_REFRESH` snapshots so clients purge removed keys cleanly, and connection changes send debounced `BROADCAST_REGISTRY` maps
 
 ## 🛠️ Technical Constraints
-- **Concurrency**: Broadcasts MUST be non-blocking. If one client is slow to read, it must not block the entire broadcast loop.
-- **Protocol**: Uses Protobuf `ConfigMsg` with type `PROPAGATE_MEM_CONFIG`.
+- **Concurrency**: Broadcasts and direct-response enqueues MUST be non-blocking under `broadcastMu` so a slow client never stalls other clients.
+- **Protocol**: Uses Protobuf `ConfigMsg` commands `BROADCAST_SYNC`, `FULL_REFRESH`, and `BROADCAST_REGISTRY` stamped with `Version` and `server_epoch`.

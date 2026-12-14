@@ -22,26 +22,24 @@ tags:
 ## 🎬 Scenarios (Gherkin)
 
 ### Scenario 1: Successful Connection Handshake
-- **Given** a microservice "order-service" in group "trading"
-- **When** it opens a TCP connection to the Config Server
-- **Then** the server must immediately expect an `IDENTITY` frame
-- **And** the frame must contain the service name and group
-- **And** the server must log the connection of "order-service"
-- **And** it must add the socket to the `Active Listeners` broadcast pool
+- **Given** a microservice "order-service" advertising its inbound address
+- **When** it opens a TCP/mTLS connection to the Config Server (`auto-hello` dual-mode listener)
+- **Then** `safe-socket` performs the `tcp-hello` (same-machine) or `tls-hello` (remote mTLS) identity handshake (`HelloMsg`)
+- **And** the server extracts `FromName()` and `FromAddress()` (falling back to `RemoteAddr()`), logs the session at `LOGON` level, and registers `name-endpoint` in the `listeners` broadcast pool
 
 ### Scenario 2: Rejected Identity (Invalid Format)
 - **Given** a connection attempt
-- **When** the client sends a malformed identity frame or skips the handshake
-- **Then** the Config Server must immediately close the TCP socket
+- **When** the client sends a malformed identity frame, fails mTLS CN/SAN binding, or lacks a handshake identity
+- **Then** the Config Server must immediately close the socket
 - **And** it must NOT allow any further requests from that connection
-- **And** it must log a "Handshake Failed" security warning
+- **And** it must log an error/security warning
 
-### Scenario 3: Identity Conflict (Duplicate Name)
-- **Given** a service "engine-1" is already connected
-- **When** another service with the same name "engine-1" attempts to connect
-- **Then** the server should (choose one: allow multiple or reject duplicate - standard is to allow but log unique IDs)
-- **And** it must ensure both instances receive independent broadcast updates
+### Scenario 3: Identity Collision & Multi-Instance Support
+- **Given** a service "engine-1" is already connected from endpoint `A`
+- **When** another replica connects with a distinct endpoint `B` (or reconnects from the same endpoint `A`)
+- **Then** distinct `name-endpoint` keys receive independent broadcast mailboxes
+- **And** a reconnect with an identical `name-endpoint` replaces and closes the stale mailbox safely via `listenersLock` and pointer-equality checks on disconnect
 
 ## 🛠️ Technical Constraints
-- **Protocol**: MUST use the `SafeSocket` framing (4-byte length prefix).
-- **Timing**: The identity frame MUST be the first message after the TCP connect.
+- **Protocol**: MUST use `safe-socket` dual-mode `auto-hello` (`tcp-hello` / `tls-hello`) with 4-byte length-prefixed framing (`ReadMessage()`).
+- **Observability**: Client connection and disconnection events MUST log at canonical `LOGON` and `LOGOUT` levels.

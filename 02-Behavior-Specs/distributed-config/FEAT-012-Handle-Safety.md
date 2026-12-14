@@ -28,12 +28,12 @@ tags:
 - **Then** the bridge must return an error or a default value (e.g. empty string)
 - **And** it must NOT crash the process
 
-### Scenario 3: Proper Resource Release
-- **Given** an active configuration session
-- **When** the application calls `Close(handle)`
-- **Then** the bridge must remove the entry from the `FacadeStore`
-- **And** this should allow the Go Garbage Collector to eventually reclaim the memory for that configuration instance
+### Scenario 3: Proper Resource Release & Non-Blocking Drain
+- **Given** an active configuration session with concurrent in-flight FFI calls
+- **When** the application calls `DistConf_Close(handle)`
+- **Then** the bridge must remove the entry from `FacadeStore` under `FacadeMu`, set the atomic closing bit on `ConfigSession.state`, cancel active network activity via `Config.Close()`, and wait on `session.drained` without holding `FacadeMu`
+- **And** once all active session borrowers call `ReleaseSession`, `Close` completes deterministically so the Go Garbage Collector can reclaim the configuration instance without blocking unrelated handles
 
 ## 🛠️ Technical Constraints
-- **Type**: Handles MUST be represented as `uintptr` (or `long` in C) to ensure they are large enough for address-space mapping if needed.
-- **Concurrency**: The `FacadeStore` MUST be protected by a `sync.Mutex` during all Read/Write/Delete operations.
+- **Type**: Handles MUST be represented as `uintptr` (`uintptr_t` in C) and never expose raw Go pointers across CGO.
+- **Concurrency**: `FacadeStore` lookup/insert/delete uses `FacadeMu sync.RWMutex` briefly, while active session borrows and close draining use lock-free atomic reference counting (`ConfigSession.state atomic.Int64` + `drained chan struct{}`) so network I/O never holds `FacadeMu`.
