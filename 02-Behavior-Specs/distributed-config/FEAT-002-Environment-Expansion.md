@@ -11,39 +11,35 @@ tags:
 # Feature: Environment Variable Expansion
 
 ## 🎯 Business Intent
-- **User Story**: As a cloud architect, I want to inject secrets and environment-specific settings (like database URLs) into my YAML config using environment variables so that I don't store sensitive data in git.
-- **Problem Solved**: Enables dynamic configuration without modifying the static YAML files.
+- **User Story**: As a cloud architect, I want to inject environment-specific settings and defaults into YAML configuration files using `${VAR}`, `${VAR:default}`, and `${VAR:-default}` syntax without modifying static templates or mutating quoted boolean strings.
+- **Problem Solved**: Enables portable single-template YAML deployments across local, Docker, and production topologies with deterministic, single-pass expansion.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Standard Variable Expansion
+### Scenario 1: Standard Variable Expansion (`${VAR}`)
 - **Given** an environment variable `DB_HOST=prod-db.internal`
 - **And** a YAML configuration containing `host: "${DB_HOST}"`
-- **When** the configuration is loaded
-- **Then** the value of `host` should be expanded to "prod-db.internal"
+- **When** `ProcessNode` traverses the parsed `yaml.Node` AST
+- **Then** `host` expands in a single pass to `"prod-db.internal"`
 
-### Scenario 2: Variable with Default Value
-- **Given** the environment variable `LOG_LEVEL` is NOT set
-- **And** a YAML configuration containing `level: "${LOG_LEVEL:info}"`
-- **When** the configuration is loaded
-- **Then** the value should fallback to the default value "info"
+### Scenario 2: Variable with Default Value (`${VAR:default}` & `${VAR:-default}`)
+- **Given** `LOG_LEVEL` is unset (or empty for `${VAR:-default}`)
+- **And** a YAML configuration containing `level: "${LOG_LEVEL:INFO}"` or `level: "${LOG_LEVEL:-INFO}"`
+- **When** `ProcessNode` expands the node
+- **Then** the scalar resolves to `"INFO"`
 
-### Scenario 3: Recursive Expansion
-- **Given** `APP_NAME=my-app`
-- **And** `LOG_PATH="/logs/${APP_NAME}/"`
-- **And** a YAML config containing `path: "${LOG_PATH}"`
-- **When** the configuration is loaded
-- **Then** the library should perform recursive expansion
-- **And** the final path should be "/logs/my-app/"
+### Scenario 3: Missing Variable without Default Expands to Empty String
+- **Given** `OPTIONAL_ENDPOINT` is NOT set
+- **And** a YAML configuration containing `endpoint: "${OPTIONAL_ENDPOINT}"`
+- **When** `ProcessNode` expands the node
+- **Then** the placeholder resolves deterministically to `""` (empty string) in a single pass without recursive re-expansion or noisy per-key warnings
 
-### Scenario 4: Missing Variable without Default
-- **Given** the environment variable `SECRET_KEY` is NOT set
-- **And** a YAML configuration containing `key: "${SECRET_KEY}"` (no default provided)
-- **When** the configuration is loaded
-- **Then** the value should remain as the literal string "${SECRET_KEY}" or return an empty string depending on the safety policy
-- **And** a warning should be logged about the missing variable
+### Scenario 4: Quoted Boolean String Preservation
+- **Given** a YAML scalar explicitly quoted as `"true"` or `'false'` (including after `${VAR:true}` expansion on a quoted node)
+- **When** `ProcessNode` normalizes the node tag
+- **Then** explicitly quoted scalars keep `!!str` type so Go/YAML string maps never fail unmarshaling, while unquoted `true`/`false` retain `!!bool`
 
 ## 🛠️ Technical Constraints
-- **Syntax**: MUST support `${VAR}` and `${VAR:default}`.
-- **Timing**: Expansion MUST happen after YAML parsing but before the configuration object is finalized.
-- **Safety**: Avoid expanding variables inside comments or non-string fields if possible.
+- **Implementation**: Single-pass regex AST expansion in `src/loader/loader.go` (`ProcessNode`), operating strictly on `yaml.ScalarNode` values after YAML parse and before struct decode.
+- **Zero Recursive Expansion**: Environment values containing `${...}` literals are treated as literal data and NOT recursively re-expanded, preventing variable-injection cycles.
+- **Secrets Compatibility**: `ENC(...)` tokens are preserved untouched during expansion and decrypted strictly on-demand (`FEAT-006`).

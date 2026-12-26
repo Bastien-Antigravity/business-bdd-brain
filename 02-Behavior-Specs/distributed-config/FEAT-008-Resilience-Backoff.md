@@ -38,4 +38,4 @@ tags:
 
 ## 🛠️ Technical Constraints
 - **Backoff Algorithm**: MUST use a jittered exponential backoff (`src/network/backoff.go`) to avoid "Thundering Herd" problems.
-- **Observability**: Must log transient offline/reconnect transitions at `WARNING` level and successful recovery at `INFO` level (per canonical 12-level logging standard).
+- **Observability**: Must log connection establishment at `LOGON`, unexpected connection drops at `LOGOUT`, initial/throttled offline reconnect attempts at `WARNING` (rate-limited to once every 30s with intermediate retries at `DEBUG`), and successful `GET_SYNC` recovery at `INFO` level (per canonical 12-level logging standard & `FEAT-014`).

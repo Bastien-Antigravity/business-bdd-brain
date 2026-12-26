@@ -30,14 +30,14 @@ tags:
 - **Then** `conn_manager` owns the exponential backoff retry schedule and re-reads updated peer endpoints from `AppConfig` after consecutive failures
 - **And** upon successful reconnection, a fresh `SocketClient` is opened and performs the full `hello` handshake
 
-### Scenario 3: Reliable UDP (`udp-reliable`) Bounded In-Order Retransmission & Terminal Delivery Failure
-- **Given** a `udp-reliable` session wrapped by `ReliableConnection` (17-byte wire header `[Type:1][Seq:8][Ack:8]`)
+### Scenario 3: Reliable UDP (`SocketConfig{Reliable: true}`) Bounded In-Order Retransmission & Terminal Delivery Failure
+- **Given** a `"udp"` or `"udp-hello"` session with `SocketConfig{Reliable: true}` wrapped by `ReliableConnection` (17-byte wire header `[Type:1][Seq:8][Ack:8]`)
 - **When** datagrams arrive out of order, duplicate, or suffer packet loss
 - **Then** the receiver buffers out-of-order packets in a bounded `reorderBuf` (window `rudpMaxWindow = 256`), suppresses duplicates, and delivers contiguous sequences in strict order via `readyQueue` (serialized under `readMu`)
-- **And** the sender bounds unacknowledged in-flight packets to `rudpMaxWindow = 256` (`ErrSendWindowFull` when full) and retries up to `5` times at `50ms` intervals
+- **And** the sender bounds unacknowledged in-flight packets to `rudpMaxWindow = 256` using `windowCond.Wait()` backpressure (woken on ACK, terminal failure, or `Close()`) and retries up to `15` times at `150ms` intervals
 - **And** if an unacknowledged packet exhausts all retries, `ReliableConnection` transitions to a terminal failed state (`ErrDeliveryFailed`) surfaced on subsequent `Read`/`Write` calls rather than silently discarding the packet
 
 ## 🛠️ Technical Constraints
 - **Single-Attempt Transport Layer**: `SocketClient.Open()` and `SocketConfig` MUST NOT implement autonomous infinite reconnect loops or hold `MaxRetries`/`RetryInterval` fields.
 - **Fleet Resilience Owner**: All jittered exponential backoff and config refresh live in `microservice-toolbox/go/pkg/conn_manager`.
-- **RUDP Scope**: Packet-level retransmission is scoped strictly to `udp-reliable` (`ReliableConnection`), bounded to `5` retries × `50ms` with explicit terminal failure (`ErrDeliveryFailed`).
+- **RUDP Scope**: Packet-level retransmission is scoped strictly to `SocketConfig{Reliable: true}` (`ReliableConnection`), bounded to `rudpMaxWindow = 256` (backpressure via `windowCond.Wait()`) and `15` retries × `150ms` with explicit terminal failure (`ErrDeliveryFailed`).

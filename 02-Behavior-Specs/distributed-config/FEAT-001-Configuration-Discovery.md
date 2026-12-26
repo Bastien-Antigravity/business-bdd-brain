@@ -11,43 +11,39 @@ tags:
 # Feature: Configuration File Discovery
 
 ## 🎯 Business Intent
-- **User Story**: As a DevOps engineer, I want the microservice to automatically find its configuration file in standard locations (CWD or Binary directory) so that I don't have to provide absolute paths in every deployment script.
-- **Problem Solved**: Eliminates "File Not Found" errors during deployment by providing a resilient, multi-step search strategy.
+- **User Story**: As a DevOps engineer, I want microservices to resolve their YAML configuration deterministically from explicit environment overrides (`CONFIG_PATH`, `SHARED_CONFIG_PATH`) or repository/binary locality without guessing ambiguous legacy subdirectories.
+- **Problem Solved**: Eliminates silent wrong-file loading and "File Not Found" drift across standalone binaries, `go run`, Docker containers, and Zone-1 CI tests.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Discovery in Current Working Directory (CWD)
-- **Given** a microservice named "data-ingestor" running in `/home/user/app/`
-- **And** a configuration file exists at `/home/user/app/config/data-ingestor.yaml`
-- **When** the service initializes the `distributed-config` library
-- **Then** the loader should find the file in the `config/` subdirectory of the CWD
-- **And** it should stop searching further
+### Scenario 1: Explicit Environment Overrides (`CONFIG_PATH` & `SHARED_CONFIG_PATH`)
+- **Given** `CONFIG_PATH` is set to a specific file path (or a directory containing `<profile>.yaml` or `standalone.yaml`)
+- **When** `ResolveConfigPath(targetName)` executes
+- **Then** `CONFIG_PATH` takes highest precedence; if `CONFIG_PATH` names a missing file, `LoadConfigFromFile` / `LoadConfigFromFileOptional` MUST fail fast immediately without falling back to any other path
+- **And** if `CONFIG_PATH` is unset and `SHARED_CONFIG_PATH` is set, it resolves the file directly or searches `<SHARED_CONFIG_PATH>/<profile>.yaml` followed by `<SHARED_CONFIG_PATH>/standalone.yaml`
 
-### Scenario 2: Fallback to Binary Directory
-- **Given** the CWD is empty of configuration
-- **And** the microservice binary is located at `/usr/local/bin/data-ingestor`
-- **And** a configuration file exists at `/usr/local/bin/config/data-ingestor.yaml`
-- **When** the service initializes
-- **Then** the loader should fail to find the file in the CWD
-- **And** it should successfully resolve the binary path and find the file in the binary's `config/` folder
+### Scenario 2: Direct YAML Target
+- **Given** `targetName` ends with `.yaml` or `.yml` and exists directly on disk
+- **When** `ResolveConfigPath(targetName)` executes with no explicit env override
+- **Then** it returns that direct YAML path immediately
 
-### Scenario 3: The 6-Step Search Sequence
-- **Given** no explicit configuration path is provided
-- **When** the loader starts
-- **Then** it must follow this exact priority order:
-    1. `[CWD]/config/[profile].yaml`
-    2. `[CWD]/config/[exe_name].yaml`
-    3. `[CWD]/[exe_name].yaml`
-    4. `[BIN_DIR]/config/[profile].yaml`
-    5. `[BIN_DIR]/config/[exe_name].yaml`
-    6. `[BIN_DIR]/[exe_name].yaml`
+### Scenario 3: 4-Level Locality & Project-Root Search (`collectSearchDirs`)
+- **Given** no explicit env override and a profile name (e.g., `"standalone"`, `"test"`, `"staging"`, `"production"`)
+- **When** `ResolveConfigPath(profile)` searches local directories
+- **Then** it builds a deduplicated search directory list from:
+  1. Executable directory (or caller source directory when running under `go run`), walking up to **4 ancestor levels** when inside a repository marker (`.git`, `go.mod`, `Cargo.toml`, `pyproject.toml`)
+  2. Current Working Directory (CWD), walking up to **4 ancestor levels** when inside a repository marker
+- **And** for each candidate directory it checks:
+  1. `<dir>/<profile>.yaml`
+  2. `<dir>/standalone.yaml` (fallback seed when `<profile> != "standalone"`)
+- **And** if none exists, it returns `<baseDir>/<profile>.yaml` (or `<baseDir>/config.yaml` when `targetName == ""`)
 
-### Scenario 4: Fail-Fast on Missing Config
-- **Given** no configuration file exists in any of the 6 standard locations
-- **When** the service initializes
-- **Then** the library should return a "Configuration Not Found" error
-- **And** the microservice should abort its startup (Fail-Fast)
+### Scenario 4: Fail-Fast vs Optional Profile Load (Zero Auto-Skeleton)
+- **Given** the resolved path does not exist on disk
+- **When** a profile with `RequireFile: true` (`standalone`, `test`) loads via `LoadConfigFromFile`
+- **Then** the loader fails fast with an explicit error and NEVER auto-creates a skeleton YAML file
+- **And** when an Environment-First cloud profile (`production`, `staging`, `RequireFile: false`) loads via `LoadConfigFromFileOptional` without explicit `CONFIG_PATH`, it proceeds using environment variables (`CF_IP`/`CF_PORT`, `LS_IP`/`LS_PORT`) and `config-server` sync
 
 ## 🛠️ Technical Constraints
-- **Resolution**: Use `os.Executable()` to determine the binary directory.
-- **Logging**: The loader should log the final resolved path for troubleshooting.
+- **Implementation**: `src/loader/path_resolver.go` (`ResolveConfigPath`, `collectSearchDirs`) and `src/loader/loader.go` (`LoadConfigFromFile`, `LoadConfigFromFileOptional`).
+- **Logging**: Logs the resolved YAML path at `INFO` level through `cfg.GetLogger()`.
