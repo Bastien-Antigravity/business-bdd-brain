@@ -45,6 +45,8 @@ This index groups behavioral specifications for the core Bastien-Antigravity bas
 - [[FEAT-004-Object-Pooling]]
 - [[FEAT-005-Independent-Notification]]
 - [[FEAT-006-Network-Serialization]]
+- [[FEAT-007-Declarative-Profiles-AppConfig-Resilience-And-Throttled-Alerts]]
+- [[FEAT-008-Drop-In-Engine-SoC-And-Foundation-Parity]]
 
 ## [[Log-Server-Hub|log-server]]
 - [[FEAT-001-TCP-Ingestion-Capnp]]

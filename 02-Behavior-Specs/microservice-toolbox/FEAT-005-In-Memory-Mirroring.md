@@ -1,39 +1,44 @@
 ---
 microservice: microservice-toolbox
-type: note
+type: behavior-spec
+feature_id: FEAT-005
 status: active
 tags:
 - '#service/microservice-toolbox'
-- '#type/note'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
-# Feature: In-Memory Configuration Mirroring
+# Feature: In-Memory Configuration Mirroring & Explicit C ABI v1 Lookups
 
 ## 🎯 Business Intent
-- **User Story**: As a Python developer, I want to read configuration values at high frequency without paying the performance penalty of a CGO/FFI call for every single read.
-- **Problem Solved**: Eliminates the overhead of cross-language communication by caching the state in the native language's memory.
+- **User Story**: As a Python, Rust, or C++ developer, I want high-frequency configuration reads to resolve from a synchronized in-memory mirror while retaining explicit C ABI v1 `Lookup(section, key)` semantics and live callback updates.
+- **Problem Solved**: Eliminates per-read FFI marshaling overhead while preserving atomic remote deletion semantics and distinguishing missing keys from bridge errors.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Initial Sync on Startup
-- **Given** a Python microservice starting up
-- **When** the toolbox initializes the configuration engine (Go side)
-- **Then** the Python wrapper should fetch the entire configuration state as a JSON string
-- **And** it should unmarshal this JSON into a native Python dictionary
-- **And** all future reads within that process should use the Python dictionary
+### Scenario 1: Atomic Initial Sync & Preserved `local:` Namespace
+- **Given** a Python, Rust, or C++17 microservice booting via `AppConfig`
+- **When** `libdistconf` initializes and triggers `SyncFromBridge` (`DistConf_GetFullConfig`)
+- **Then** the wrapper atomically replaces remote/static keys in its native in-memory map (purging deleted remote keys)
+- **And** non-shared `local:` overrides loaded from local YAML are preserved intact
 
-### Scenario 2: Synchronizing Live Updates
-- **Given** an active Python service with a mirrored configuration
-- **When** a remote update arrives at the Go core (via Sync/Network)
-- **Then** the Go core must trigger a callback in the Python wrapper
-- **And** the Python wrapper must update its local dictionary to reflect the new system state
+### Scenario 2: Live Remote Broadcast Synchronization
+- **Given** an active service with callbacks registered via `OnLiveConfUpdate` / `OnRegistryUpdate`
+- **When** `config-server` broadcasts a `BROADCAST_SYNC` update to `libdistconf`
+- **Then** the C ABI bridge invokes the registered callbacks and refreshes the native mirror immediately
+- **And** destroying `AppConfig` / `~DistConfig()` unregisters callback entries cleanly without leaks
 
-### Scenario 3: Memory Consistency
-- **Given** a mirrored configuration state
-- **When** the application reads a value
-- **Then** it must be guaranteed that the value is identical to what the Go core would return at that same moment (Snapshot Consistency)
+### Scenario 3: Explicit `Lookup(section, key)` Missing-Key vs. Error Disambiguation
+- **Given** an initialized `AppConfig` backed by `libdistconf` C ABI v1
+- **When** `Lookup(section, key)` queries a key that does not exist
+- **Then** the wrapper inspects `DistConf_GetLastErrorCode() == DISTCONF_ERR_KEY_NOT_FOUND (3)` and returns absent (`("", false)` / `None` / `Ok(None)` / `std::nullopt`) without raising an error
+- **When** the handle is invalid or closed
+- **Then** `Lookup` surfaces the FFI error explicitly
 
 ## 🛠️ Technical Constraints
-- **Format**: JSON should be used as the exchange format for mirroring to simplify cross-language mapping.
-- **Efficiency**: Use callbacks or signals to update the mirror instead of polling the Go core.
+- **Single-Runtime Safety (Python)**: When `unilog.lib_loader` is already loaded in-process and exports DistConf symbols, `load_libdistconf()` reuses that handle to prevent macOS/Linux dual Go runtime TLS collisions.
+- **Zero Silent Service Name Fallback**: `GetServiceName()` / `get_service_name()` returns `""` when `common.name` is unset (never `"unknown-service"`).
+
+---
+*Back-link: [[06-Microservices/Microservice-Toolbox-Hub]]*

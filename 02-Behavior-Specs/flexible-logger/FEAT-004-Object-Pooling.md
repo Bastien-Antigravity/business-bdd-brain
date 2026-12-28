@@ -1,40 +1,41 @@
 ---
 microservice: flexible-logger
-type: spec
+type: behavior-spec
+feature_id: FEAT-004
 status: active
 tags:
 - '#service/flexible-logger'
 - '#domain/observability'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
-# Feature: Object Pooling (Memory Optimization)
+# Feature: Object Pooling & Reference-Count Ownership Guards
 
 ## 🎯 Business Intent
-- **User Story**: As a high-frequency trading developer, I want the logger to use a minimal amount of memory allocations so that it doesn't trigger "Garbage Collection pauses" that slow down my application.
-- **Problem Solved**: Prevents memory fragmentation and CPU spikes in high-throughput services.
+- **User Story**: As a high-frequency systems developer, I want `LogEntry` allocations and Cap'n Proto arenas recycled safely across concurrent sinks so that logging minimizes Garbage Collection pauses without use-after-free or double-release corruption.
+- **Problem Solved**: Reduces GC pressure on high-throughput paths while guaranteeing memory safety across fan-out and async pipelines.
 
 ## 🎬 Scenarios (Gherkin)
 
-### Scenario 1: Reusing LogEntry Objects
-- **Given** a `sync.Pool` for `LogEntry` structures
-- **When** a new log message is received
-- **Then** the engine should attempt to `Get()` an entry from the pool
-- **And** it should reset the fields (IP, Level, Message) before use
+### Scenario 1: Reusing Pooled LogEntry Objects
+- **Given** `models.EntryPool` (`sync.Pool`)
+- **When** `LogEngine` acquires an entry via `EntryPool.Get().(*models.LogEntry)` and calls `Reset()`
+- **Then** all struct fields are zeroed, `pooled` is set to `true`, and atomic `refCount` is initialized to `1`
 
-### Scenario 2: Safe Release Cycle
-- **Given** an entry that has been processed by all sinks
-- **When** the `Release()` method is called
-- **Then** the object must be returned to the `sync.Pool`
-- **And** it MUST NOT be accessed by any sink after this point
+### Scenario 2: Atomic Retain/Release Underflow & Post-Zero Protection
+- **Given** a pooled `LogEntry` dispatched through `MultiSink` or `AsyncSink`
+- **When** each consumer calls `Retain()` before async/fan-out handoff and `Release()` upon completion
+- **Then** the entry returns to `EntryPool` strictly once when `refCount` transitions `1 -> 0`
+- **And** any accidental extra `Release()` on an already-released pooled entry is ignored safely and increments `models.DoubleReleaseCount()`, while `Retain()` after zero refuses to revive the entry, and unpooled struct literals never enter `EntryPool`
 
-### Scenario 3: Memory Pressure Fallback
-- **Given** a burst of 10,000 logs in 1ms
-- **When** the `sync.Pool` is empty
-- **Then** the system should gracefully allocate new objects
-- **And** return them to the pool after use to handle the next burst
+### Scenario 3: Cap'n Proto Arena Pooling (`msg.Release()`)
+- **Given** `CapnpSerializer.Serialize` and `RemoteNotifier.serialize` allocating `capnp.SingleSegment(nil)`
+- **When** packed wire marshaling completes
+- **Then** `defer msg.Release()` returns the arena and backing buffer to `capnp`'s internal pools, reducing allocation overhead (`4 allocs/op`, `-58% B/op`) while transparently supporting >64KB messages
 
 ## 🛠️ Technical Constraints
-- **Race Safety**: The `Release()` call must be protected by an internal reference counter if multiple sinks are processing the same entry in parallel.
-- **Structure**: The `LogEntry` must be a flat struct to maximize stack allocation/pooling efficiency.
+- **Ownership Contract**: Every `interfaces.Sink.Write` MUST consume exactly one reference via `entry.Release()` on every path (success, serialization/I/O error, buffer drop, or closed sink), verified by `TestSinkOwnershipContract_AllBuiltInSinks`.
+
+---
+*Back-link: [[06-Microservices/Flexible-Logger-Hub]]*
