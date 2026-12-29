@@ -31,13 +31,24 @@ tags:
 - **When** a write fails after `>0` wire bytes were transmitted (`DELIVERY_UNKNOWN`)
 - **Then** the connection logs an `ERROR`, immediately invalidates/closes the socket, and returns `ErrDeliveryUnknown` / `DeliveryUnknownError` with **zero automatic replay**
 
-### Scenario 3: Canonical `LOGON`/`LOGOUT` Lifecycle & Lock-Free Hot Path
-- **Given** an active `ManagedConnection` with WireTap disabled
-- **When** a peer handshake completes and frames are written in steady state
-- **Then** connection establishment logs `LOGON`, `Close()` logs `LOGOUT`, and steady-state `Write()` executes lock-free (`0 B/op, 0 allocs/op` in Go)
+### Scenario 3: Receive-Side Dead-Socket Invalidation & Non-Replay
+- **Given** an active `ManagedConnection` over `SafeSocket` (or custom transport)
+- **When** the remote peer disconnects or `Receive()` encounters a read error
+- **Then** the connection atomically invalidates and closes the failed socket (CAS/pointer identity), emits `LOGOUT` and WireTap `-1`, and returns/raises the original read error with **zero silent receive replay**
+- **And** the subsequent `Receive()` or `Write()` call reconnects cleanly without reusing the stale socket
+- **And** calling `Close()` during a blocked `Receive()` immediately unblocks the reader without deadlocking concurrent `Write()` calls
+
+### Scenario 4: Explicit Operational `ReconnectMode` (`BACKGROUND` vs `BLOCKING`) & Canonical Lifecycle
+- **Given** a `NetworkManager` configured across Go, Python, Rust, or C++17
+- **When** `max_retries == -1` with default `ReconnectMode::Background` (or explicit `WithReconnectMode(Background)`)
+- **Then** disconnected `Write()` / `Receive()` performs one fast dial attempt, schedules at most one deduplicated background reconnect worker (respecting `max_retries`), and returns an error immediately without blocking the caller
+- **When** finite `max_retries >= 0` (default `ReconnectMode::Blocking`) or explicit `WithReconnectMode(Blocking)` is configured
+- **Then** disconnected `Write()` / `Receive()` blocks with clamped backoff/jitter until reconnected, `max_retries` is exhausted, or `Close()` immediately cancels the backoff wait
+- **And** connection establishment logs `LOGON`, `Close()` logs `LOGOUT`, and steady-state Go `Write()` executes lock-free (`0 B/op, 0 allocs/op`)
 
 ## 🛠️ Technical Constraints
 - **Connection Modes**: `ModeBlocking` (bounded by `max_retries`), `ModeNonBlocking` (immediate return + background recovery), and `ModeIndefinite` (infinite `-1` retries until connected) match 1:1 across Go, Python, Rust, and C++17.
+- **Operational Recovery Modes**: `ReconnectBackground` (default when `max_retries == -1`) and `ReconnectBlocking` (default when `max_retries >= 0` or explicit opt-in) are consistent across Go, Python, Rust, and C++17; `Send()`/`Write()`/`Receive()` on a closed connection always fail fast with a closed-connection error.
 - **Logger Propagation**: `NetworkManager` propagates its non-owning `Logger` and `LocalTLSConfig` directly into `safe-socket` `SocketConfig`.
 
 ---
