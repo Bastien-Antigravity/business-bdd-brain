@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-001
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Unified Bootstrap Orchestration
 
@@ -40,5 +41,5 @@ tags:
 - **And** no Session Handle should be created
 
 ## 🛠️ Technical Constraints
-- **Dependency Injection**: The bootstrap MUST support passing an `interfaces.Config` instance to the logger factory.
-- **Order of Operations**: Config MUST always be initialized before Logging to ensure discovery parameters are available.
+- **Dependency Injection & `AppConfig` Propagation**: `InitE` and `InitWithOptionsE` MUST support passing `BootstrapOptions.AppConfig` (propagating `local.<svc>.tls`, `local.<svc>.log_dir`, rotation, and drain settings into `flexible-logger`) or `BootstrapOptions.ExistingConfig`.
+- **Fail-Fast Validation**: Non-empty service name and strict canonical log levels (`ParseLevelStrict`) MUST be validated on the cold path; startup failures close any owned config before returning the error.

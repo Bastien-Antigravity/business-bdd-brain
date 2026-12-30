@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-012
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: VBA Message Loop Hook
 
@@ -30,10 +31,10 @@ tags:
 - **Then** the VBA side must NOT block indefinitely (Deadlock)
 - **And** it must allow the Windows Message queue to process the pending update before continuing
 
-### Scenario 3: Proxy Window Lifetime
-- **Given** a hidden proxy window
-- **When** the VBA session ends
-- **Then** it MUST call `DestroyWindow` or a Go cleanup function to release the `HWND` and its associated resources in the Win32 subsystem
+### Scenario 3: Proxy Window Lifetime & Safe Drain
+- **Given** an active hidden `HWND_MESSAGE` proxy window
+- **When** `StopConfigWatcher()` is invoked on VBA teardown
+- **Then** it MUST unregister the `HWND` from Go FIRST (`UniLog_RegisterVBAWindow(handle, 0, 0)`), drain already-queued `UNILOG_UPDATE_MSG` payloads via `PeekMessageA` freeing each `lParam` with `UniLog_FreeString`, restore the original `WndProc`, and finally call `DestroyWindow`
 
 ## 🛠️ Technical Constraints
 - **Subclassing**: Optional but recommended for high-performance message interception.

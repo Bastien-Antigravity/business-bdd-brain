@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-009
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Excel / VBA Integration Patterns
 
@@ -27,9 +28,9 @@ tags:
 
 ### Scenario 2: 32-bit vs 64-bit Parity (PtrSafe)
 - **Given** an installation of Excel (either 32-bit or 64-bit)
-- **When** the VBA module is loaded
-- **Then** it must use conditional compilation (`#If Win64`) to declare the correct `PtrSafe` functions
-- **And** it must correctly handle the `LongPtr` vs `Long` types for the session handles
+- **When** the VBA module `unilog/vba/UniversalLogger.bas` is loaded
+- **Then** it must use conditional compilation (`#If VBA7 Then`) to declare all 42 `PtrSafe` UniLog C ABI v2 and embedded `DistConf` C ABI v1 symbols with exact `LongPtr` / `LongLong` / `Long` types
+- **And** synchronous config queries must use caller-owned `UniLog_Config_GetInto` (never deprecated static-buffer `UniLog_Config_Get_Safe`)
 
 ### Scenario 3: Cleanup on Workbook Close
 - **Given** an active logging session in Excel

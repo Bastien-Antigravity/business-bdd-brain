@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-002
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: C-String Sanitization & Trimming
 
@@ -37,5 +38,5 @@ tags:
 - **And** it must NOT cause a pointer dereference panic
 
 ## 🛠️ Technical Constraints
-- **Performance**: Sanitization must be high-performance (zero-allocation if the string is already clean).
-- **Scope**: MUST be applied to all `char*` inputs in the `cgo_bridge`.
+- **Cold-Path Scope**: `sanitizeFFIString` runs once during cold-path session initialization (`UniLog_Init`) and profile resolution (`distributed-config/src/cgo_bridge.NewE`), keeping the steady-state logging hot path free of redundant string scanning.
+- **Null-Pointer Safety**: All exported `UniLog_*` and embedded `DistConf_*` functions MUST guard against `NULL` `*C.char` inputs and return explicit error codes (`UNILOG_ERR_INVALID_INPUT` / `DISTCONF_ERR_INVALID_INPUT`) without panicking.

@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-005
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Async Language Integration (Python asyncio)
 
@@ -37,5 +38,5 @@ tags:
 - **And** it must release the GIL immediately after to prevent blocking the main Python loop
 
 ## 🛠️ Technical Constraints
-- **Library**: Python wrapper SHOULD use `ctypes` or `cffi` for the bridge.
-- **AsyncIO**: Must support `loop.call_soon_threadsafe` for cross-thread scheduling into the event loop.
+- **Library & Zero-CGO Gate**: Python wrapper uses `ctypes` (`unilog/lib_loader.py`), short-circuits suppressed `async_*` logs via `_level_ptr[0]` before scheduling onto the executor, and tracks async listeners in a `weakref.WeakSet` supporting `async with` / `aclose()`.
+- **AsyncIO**: Uses `loop.call_soon_threadsafe` for thread-safe Go-to-Python event loop scheduling.

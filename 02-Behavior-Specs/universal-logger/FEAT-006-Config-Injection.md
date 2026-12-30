@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-006
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Manual Configuration Injection
 
@@ -38,4 +39,5 @@ tags:
 - **And** it should return a "Configuration Session Not Found" error
 
 ## 🛠️ Technical Constraints
-- **Architecture**: The `LogEngine` must accept an `interfaces.Config` interface to allow for both real and mocked configuration objects.
+- **Refcounted Borrow & Single-Thread Teardown Safety**: Borrowed `UniLog` handles in `UniLog_Init` retain the owner's `configLease`, while borrowed `DistConf` handles validate atomically via transient `AcquireSession`/`ReleaseSession` so `DistConf_Close` never deadlocks when closed before `UniLog_Close` on single-threaded runtimes (e.g., Python GC).
+- **Go Injection**: `BootstrapOptions` supports both `AppConfig *toolbox_config.AppConfig` (propagated directly to `flexible-logger`) and `ExistingConfig *config.DistConfig`.

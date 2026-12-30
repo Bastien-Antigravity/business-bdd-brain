@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-010
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Cross-Platform Compilation (C-Archive)
 
@@ -37,5 +38,5 @@ tags:
 - **And** this header must contain all `//export`ed functions from the `cgo_bridge` to be used by C++ and Rust
 
 ## 🛠️ Technical Constraints
-- **Mode**: MUST use `-buildmode=c-shared` for dynamic libraries and `-buildmode=c-archive` for static linking (Rust).
-- **Automation**: MUST be managed via the root `Makefile`.
+- **Mode & Self-Contained Header**: Uses `go build -buildmode=c-shared ./src/cgo_bridge` via root `Makefile` (`make build-lib`) and `.github/workflows/release.yml` across Linux (`.so`), macOS (`.dylib` with `@rpath`), and Windows (`.dll` statically linked against `libgcc`, `libstdc++`, and `libwinpthread`, plus `unilog.lib` via `gendef`/`dlltool`).
+- **Header Invariant**: Generated `libunilog/libunilog.h` MUST contain zero non-system `#include "..."` directives so it compiles standalone in C11 and C++17.

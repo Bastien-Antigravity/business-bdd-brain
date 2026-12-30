@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-004
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: FFI Session Handle Lifecycle (RAII)
 
@@ -19,11 +20,10 @@ tags:
 ## 🎬 Scenarios (Gherkin)
 
 ### Scenario 1: Automatic Release on Drop (Rust/C++)
-- **Given** a `UniLog` object in Rust or a C++ RAII wrapper
+- **Given** a `UniLog` object in Rust or a C++17 RAII wrapper
 - **When** the object goes out of scope or is explicitly dropped
-- **Then** the destructor must call the FFI `DistConf_Close(handle)` method
-- **And** the Go core must immediately remove the session from its `HandleMap`
-- **And** all background network connections for that session must be terminated
+- **Then** the wrapper must clear its cached atomic `level_ptr` FIRST and then invoke `UniLog_Close(handle)`
+- **And** the Go core must remove the session from `facadeSessions`, drain all in-flight atomic calls and callback goroutines (`closeAndWait` + `pumpWg.Wait`), release its refcounted `configLease`, and free `levelSlot` last
 
 ### Scenario 2: Handle Map Concurrency
 - **Given** multiple threads in Python creating and destroying loggers simultaneously

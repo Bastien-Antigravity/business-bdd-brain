@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-007
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Polyglot Caller Metadata Preservation
 
@@ -37,5 +38,5 @@ tags:
 - **And** it must not panic, crash, or discard the log payload
 
 ## 🛠️ Technical Constraints
-- **FFI Stability**: C export signatures must maintain 64-bit integer level types across polyglot boundaries (`level int` / `c_longlong`).
-- **Zero Allocation**: String pointers passed across CGO must be converted to Go strings without leaking heap memory.
+- **FFI Stability & Hot-Path Caching**: C export signatures preserve 64-bit integer level types (`GoInt` / `c_longlong` / `i64`); Python caches encoded caller bytes (`_CALLER_BYTES_CACHE` + `_SMALL_LINE_BYTES`), Rust formats `u32` lines on a `[u8; 16]` stack buffer, and C++17 stringifies `__LINE__` at compile time (`UNILOG_DETAIL_STR`) via `log_raw`.
+- **Go Stack Attribution**: `UniLog` configures `SetCallerSkip(2)` on the underlying `flexible-logger` so Go call sites never attribute logs to `logger_handler.go`.

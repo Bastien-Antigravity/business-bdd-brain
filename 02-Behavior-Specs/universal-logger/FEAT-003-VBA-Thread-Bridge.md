@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-003
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: VBA Thread Bridge (Windows Message Proxy)
 
@@ -38,5 +39,5 @@ tags:
 - **And** it must be released ONLY after the VBA thread has confirmed receipt of the message
 
 ## 🛠️ Technical Constraints
-- **Platform**: This feature is EXCLUSIVELY for Windows (`GOOS=windows`).
-- **Mechanism**: MUST use the Win32 API (`User32.dll`) for window management and message pumping.
+- **Platform**: This feature is EXCLUSIVELY for Windows (`//go:build windows`), with a compile-safe no-op stub on macOS/Linux (`vba_message_pump_stub.go`).
+- **Memory Ownership**: Posted JSON payloads (`lParam`) MUST be freed on the VBA main thread via `UniLog_FreeString(lParam)` (and immediately in Go if `PostMessageA` fails); synchronous config reads MUST use caller-owned `UniLog_Config_GetInto` rather than any static shared buffer.

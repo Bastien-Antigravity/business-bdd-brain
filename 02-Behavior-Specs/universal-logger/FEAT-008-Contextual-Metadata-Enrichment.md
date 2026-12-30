@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-008
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: Contextual Metadata Enrichment
 
@@ -37,5 +38,5 @@ tags:
 - **And** raw messages must remain untouched when no metadata is registered
 
 ## 🛠️ Technical Constraints
-- **Concurrency**: Guarded with `sync.RWMutex` to allow concurrent log readers without blocking.
-- **Serialization**: Keys must be sorted deterministically to guarantee consistent log line hashing and diffing.
+- **Lock-Free Hot Reads**: Cold-path writes (`AddMetadata`, `SetMetadata`) hold `metaMu` to pre-compute a sorted immutable `metaSnapshot` stored in `atomic.Pointer[metaSnapshot]`, so hot-path logging performs a single lock-free atomic load (zero mutex contention).
+- **Strict SoC**: Arbitrary key-value metadata maps belong exclusively to `universal-logger`, never to `flexible-logger`.

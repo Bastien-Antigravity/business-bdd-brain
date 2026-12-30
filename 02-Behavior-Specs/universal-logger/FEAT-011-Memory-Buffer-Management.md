@@ -1,14 +1,15 @@
 ---
 microservice: universal-logger
-type: spec
+feature_id: FEAT-011
+type: behavior-spec
 status: active
 tags:
 - '#service/universal-logger'
 - '#domain/observability'
 - '#layer/library'
-- '#type/spec'
+- '#type/behavior-spec'
 - '#state/active'
-- '#zone/3-fleet'
+- '#zone/2-bdd'
 ---
 # Feature: FFI Memory & Buffer Management
 
@@ -37,5 +38,5 @@ tags:
 - **And** it must ensure the buffer is NULL-terminated before passing the pointer to the FFI boundary
 
 ## 🛠️ Technical Constraints
-- **Function**: `DistConf_FreeString` MUST be exported in the C ABI.
-- **Safety**: Go's GC cannot see the memory once it is passed as a `*C.char`, so manual tracking in the native wrappers (e.g. using `ctypes` in Python) is mandatory.
+- **Library-Owned Deallocation**: Both `UniLog_FreeString` and `DistConf_FreeString` MUST be exported in `libunilog.h` and used exclusively (never consumer CRT `free()`) to release heap strings returned by `UniLog_Config_Get`, `DistConf_Get`, and Windows `PostMessageA` payloads; `DistConf_GetLastError` points to C11 `_Thread_local` static storage (`errors.c`) and MUST NOT be freed.
+- **Caller-Owned Buffer Path**: `UniLog_Config_GetInto` eliminates C-heap allocations via exact `required`-size negotiation (`UNILOG_ERR_BUFFER_TOO_SMALL = 5`), superseding the removed unsafe `UniLog_Config_Get_Safe` static buffer.
