@@ -30,6 +30,7 @@ tags:
 - **Then** `LOCAL_ONLY` boots with `RemoteSyncState = DISABLED`
 - **And** `REMOTE_OPTIONAL` boots with `RemoteSyncState = DEGRADED`
 - **And** `REMOTE_REQUIRED` fails fast with an explicit error (verified by `specs/test-vectors/config_modes.json`)
+- **And** Go `AppConfig.Status()` reads `ConfigStatus` lock-free via `atomic.Pointer[ConfigStatus]` (`0 B/op, 0 allocs/op`) and retired legacy env toggles (`BASTIEN_ALLOW_NATIVE_CONFIG_FALLBACK`, `BASTIEN_REQUIRE_FFI_CONFIG`, `APP_LOGGER_PROFILE`) are no longer consulted
 
 ### Scenario 3: Go Typed Stdlib `flag.CommandLine` Read-Only Shadowing
 - **Given** a Go service that declares stdlib `flag.CommandLine` flags (bool, int, string, duration, or custom `flag.Value`) and calls `flag.Parse()` before `BootstrapService`
